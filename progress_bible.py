@@ -14,6 +14,30 @@ class ProgressBibleImport(SILAPIImporter):
         self.__logger = self._init_logger()
         load_dotenv()
 
+    def import_work_in_progress(self):
+        key = os.getenv('PB_KEY')
+        base_url =  os.getenv('PB_ALL_WORK_URL')
+        url = f"{base_url}?file=workinprogress.json"
+
+        req = urllib.request.Request(url)
+        req.add_header("X-DreamFactory-API-Key", key)
+
+        # There are problems with the presented certificate.
+        # `SSL certificate problem: unable to get local issuer certificate`
+        # We have tried several methods, but could not get it to work
+        # Therefore, we are now simply NOT VALIDATING the certificate
+        # This is far from ideal, but I see no better option yet.
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+
+        obj_json = json.loads(urllib.request.urlopen(req, context=context).read())
+
+        pb_wip_df = pd.DataFrame.from_dict(obj_json['resource'])
+        print(pb_wip_df.head())
+
+
+
     def import_data(self):
         key = os.getenv('PB_KEY')
         base_url = os.getenv('PB_AAG_URL')
@@ -36,6 +60,7 @@ class ProgressBibleImport(SILAPIImporter):
         pb_dataframe = pd.DataFrame.from_dict(obj_json['resource'])
         pb_dataframe['IsProtectedCountry'] = pb_dataframe['IsProtectedCountry'].astype(int)
         pb_dataframe.columns = map(str.lower, pb_dataframe.columns)
+        pd_dataframe = pb_dataframe.pop("pretranslationstatus")
 
         try:
             # Setup connection to DB
@@ -104,4 +129,5 @@ class ProgressBibleImport(SILAPIImporter):
 
 if __name__ == '__main__':
     obj_pb_importer = ProgressBibleImport()
+#    obj_pb_importer.import_work_in_progress()
     obj_pb_importer.import_data()
