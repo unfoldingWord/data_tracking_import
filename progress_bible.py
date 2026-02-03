@@ -40,6 +40,8 @@ class ProgressBibleImport(SILAPIImporter):
         try:
             # Setup connection to DB
             database = os.getenv('TDB_DB')
+            num_inserts = 0
+            num_updates = 0
 
             engine = self._get_db_connection()
 
@@ -73,7 +75,7 @@ class ProgressBibleImport(SILAPIImporter):
                         existing_row_dict = dict(existing_row._mapping)
                         for col in columns:
                             if existing_row_dict.get(col) != current_row_dict.get(col):
-                                self.__logger.info(f"Column {col} of row with key {existing_row_dict['languagecode']}"
+                                self.__logger.debug(f"Column {col} of row with key {existing_row_dict['languagecode']}"
                                                    f" has changed. previous value: {existing_row_dict.get(col)} "
                                                    f"current value: {current_row_dict.get(col)}")
                                 update_needed = True
@@ -93,10 +95,16 @@ class ProgressBibleImport(SILAPIImporter):
 
                         with engine.begin():
                             conn.execute(query, current_row_dict)
+
                 conn.commit()
-                self.__logger.info("commit complete.")
+                self.__logger.info("Commit complete.")
 
             self.__logger.info(f"Inserted {num_inserts} rows and updated {num_updates} rows successfully into '{database}.{table}'!")
+
+            # Callback to report success
+            if os.getenv('PB_CALLBACK_URL'):
+                req_callback = urllib.request.Request(os.getenv('PB_CALLBACK_URL'))
+                urllib.request.urlopen(req_callback)
 
         except Exception as ex:
             self.__logger.error(f"Connection could not be made due to the following error: \n{ex}")

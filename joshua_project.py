@@ -138,6 +138,10 @@ class JoshuaProjectImport(SILAPIImporter):
             self.__logger.info(
                 f"Inserted {num_inserts} rows and updated {num_updates} rows successfully into '{database}.{table}'!")
 
+            if os.getenv('JP_CALLBACK_URL'):
+                req_callback = urllib.request.Request(os.getenv('JP_CALLBACK_URL'))
+                urllib.request.urlopen(req_callback)
+
         except Exception as ex:
             self.__logger.error(f"Error during insert/update: {ex}")
 
