@@ -1,4 +1,6 @@
 import os
+import sys
+import logging
 import urllib.request
 import json
 import pandas as pd
@@ -148,9 +150,21 @@ class ProgressBibleImport(SILAPIImporter):
         wip_df = pd.DataFrame.from_dict(records)
         self.__logger.info(f"Fetched {len(wip_df)} work-in-progress records "
                            f"(API reported count: {expected_count}).")
-        if expected_count is not None and len(wip_df) != expected_count:
-            self.__logger.warning(f"Row count mismatch: fetched {len(wip_df)} "
-                                  f"but API reported {expected_count}.")
+        # Fail closed: this is a full-replace (DELETE + INSERT) import, so an
+        # incomplete or unverifiable fetch must NOT proceed -- otherwise we would
+        # replace the production table with a partial snapshot. Abort before the
+        # database is touched (covers a short/dropped page, an empty result, or a
+        # count the API reported but we never reached).
+        if expected_count is None:
+            raise RuntimeError("Work-in-progress fetch is unverifiable: the API "
+                               "returned no meta.count. Aborting before any DB write.")
+        if len(wip_df) != expected_count:
+            raise RuntimeError(f"Work-in-progress fetch is incomplete: got "
+                               f"{len(wip_df)} rows but the API reported "
+                               f"{expected_count}. Aborting before any DB write.")
+        if len(wip_df) == 0:
+            raise RuntimeError("Work-in-progress fetch returned zero rows. "
+                               "Aborting before any DB write.")
 
         engine = self._get_db_connection()
 
@@ -386,14 +400,25 @@ class ProgressBibleImport(SILAPIImporter):
                 req_callback = urllib.request.Request(os.getenv('PB_CALLBACK_URL'))
                 urllib.request.urlopen(req_callback)
 
+            return True
+
         except Exception as ex:
             self.__logger.error(f"Connection could not be made due to the following error: \n{ex}")
+            return False
 
 
 if __name__ == '__main__':
     obj_pb_importer = ProgressBibleImport()
     # Order matters: refresh the language metadata first, because the
     # work-in-progress load joins/derives (ETEN, OBT) against pb_language_data
-    # and must see the fresh values. dry_run=False performs the real reload.
-    obj_pb_importer.import_data()
-    obj_pb_importer.import_work_in_progress(dry_run=False)
+    # and must see the fresh values. Crucially, only run the destructive WIP
+    # reload if the language import CONFIRMED success -- import_data() returns
+    # False (and logs) on failure, so we never replace pb_all_translation_projects
+    # using stale or partially-refreshed language metadata.
+    if obj_pb_importer.import_data():
+        obj_pb_importer.import_work_in_progress(dry_run=False)
+    else:
+        logging.getLogger().error(
+            "pb_language_data import failed; skipping the pb_all_translation_projects "
+            "reload so it does not run on stale language metadata.")
+        sys.exit(1)
