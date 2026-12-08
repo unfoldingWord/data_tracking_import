@@ -17,11 +17,18 @@ class ProgressBibleImport(SILAPIImporter):
         self.__logger = self._init_logger()
         load_dotenv()
 
-    def _fetch_all_pages(self, base_url, file_name, page_size=10000):
+    def _fetch_all_pages(self, base_url, file_name, order_by, page_size=10000):
         """Fetch every record from a DreamFactory endpoint, paginating with
         limit/offset. The API caps a single response at ~10k rows and reports
         the true total in meta.count on the first (offset-less) call, so we
         loop until a short page comes back. Returns (records, expected_count).
+
+        order_by (a unique field of the feed) is REQUIRED. Without an explicit
+        sort the API returns rows in no stable order, so consecutive pages
+        overlap: some rows come back two or three times and others not at all,
+        while the total still matches meta.count. Measured Dec 2026: 28,040 rows
+        fetched but only ~25,500 distinct, with ~2,500 engagements missing
+        (a different set on every run).
         """
         key = os.getenv('PB_KEY')
 
@@ -39,7 +46,7 @@ class ProgressBibleImport(SILAPIImporter):
         offset = 0
         while True:
             url = (f"{base_url}?file={file_name}&limit={page_size}"
-                   f"&offset={offset}&include_count=true")
+                   f"&offset={offset}&include_count=true&order={order_by}")
             req = urllib.request.Request(url)
             req.add_header("X-DreamFactory-API-Key", key)
 
@@ -62,6 +69,9 @@ class ProgressBibleImport(SILAPIImporter):
         return records, expected_count
 
     # --- Mappings for loading work-in-progress data into pb_all_translation_projects ---
+    # Unique id of a row in the Work-In-Progress feed; used to page through it in
+    # a stable order and to prove the fetch has no duplicates.
+    _WIP_ID_FIELD = 'MVRPTWorkInProgressId'
     # Engagement-level fields come straight from the Work-In-Progress API feed.
     _WIP_TO_DB = {
         'CountryCode': 'Country_Code',
@@ -146,7 +156,8 @@ class ProgressBibleImport(SILAPIImporter):
         """
         # 1. Pull every work-in-progress engagement from the API (paginated).
         base_url = os.getenv('PB_ALL_WORK_URL')
-        records, expected_count = self._fetch_all_pages(base_url, "workinprogress.json")
+        records, expected_count = self._fetch_all_pages(
+            base_url, "workinprogress.json", order_by=self._WIP_ID_FIELD)
         wip_df = pd.DataFrame.from_dict(records)
         self.__logger.info(f"Fetched {len(wip_df)} work-in-progress records "
                            f"(API reported count: {expected_count}).")
@@ -165,6 +176,15 @@ class ProgressBibleImport(SILAPIImporter):
         if len(wip_df) == 0:
             raise RuntimeError("Work-in-progress fetch returned zero rows. "
                                "Aborting before any DB write.")
+        # A matching row count is not enough: unstable paging can return the
+        # right NUMBER of rows made up of duplicates, with other rows missing.
+        # Every row must be a different engagement.
+        distinct_ids = wip_df[self._WIP_ID_FIELD].nunique()
+        if distinct_ids != len(wip_df):
+            raise RuntimeError(f"Work-in-progress fetch contains duplicates: "
+                               f"{len(wip_df)} rows but only {distinct_ids} distinct "
+                               f"{self._WIP_ID_FIELD} values, so other engagements "
+                               f"are missing. Aborting before any DB write.")
 
         engine = self._get_db_connection()
 
