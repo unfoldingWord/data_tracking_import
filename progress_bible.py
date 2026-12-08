@@ -329,7 +329,6 @@ class ProgressBibleImport(SILAPIImporter):
         pb_dataframe = pd.DataFrame.from_dict(obj_json['resource'])
         pb_dataframe['IsProtectedCountry'] = pb_dataframe['IsProtectedCountry'].astype(int)
         pb_dataframe.columns = map(str.lower, pb_dataframe.columns)
-        pd_dataframe = pb_dataframe.pop("pretranslationstatus")
 
         try:
             # Setup connection to DB
@@ -341,6 +340,24 @@ class ProgressBibleImport(SILAPIImporter):
 
             # Insert or update data using upsert
             table = 'pb_language_data'
+
+            # The SQL below is built from the feed's field names, so a field that
+            # Progress Bible adds to AllAccess.json but that has no column in our
+            # table would break every query ("Unknown column ..."). They do add
+            # fields without notice (PreTranslationStatus, then
+            # WorkInProgressIsConfidential in Nov 2026), so only keep the fields
+            # the table actually has, and say which ones were ignored.
+            with engine.connect() as conn:
+                table_columns = {
+                    col.lower() for col in conn.execute(
+                        text(f"SELECT * FROM `uw-data-tracking`.{table} LIMIT 0")).keys()
+                }
+            ignored = [col for col in pb_dataframe.columns if col not in table_columns]
+            if ignored:
+                self.__logger.warning(
+                    f"Ignoring {len(ignored)} AllAccess.json field(s) that have no "
+                    f"column in {table}: {', '.join(ignored)}")
+                pb_dataframe = pb_dataframe.drop(columns=ignored)
 
             with engine.connect() as conn:
                 num_inserts = 0
