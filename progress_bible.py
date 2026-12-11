@@ -17,6 +17,32 @@ class ProgressBibleImport(SILAPIImporter):
         self.__logger = self._init_logger()
         load_dotenv()
 
+    # Settings every run needs. PB_CALLBACK_URL is optional and not listed.
+    _REQUIRED_SETTINGS = ('PB_KEY', 'PB_AAG_URL', 'PB_ALL_WORK_URL',
+                          'TDB_HOST', 'TDB_USER', 'TDB_PASSWORD', 'TDB_DB')
+
+    def missing_settings(self):
+        """Names of required environment variables that are unset or empty.
+
+        Checked before any import starts. A missing PB_ALL_WORK_URL used to
+        surface only after the ~9 minute language import, as
+        "ValueError: unknown url type: 'None?file=...'", and left
+        pb_all_translation_projects unrefreshed for months.
+        """
+        return [name for name in self._REQUIRED_SETTINGS if not os.getenv(name)]
+
+    def report_success(self):
+        """Call PB_CALLBACK_URL (if set) to report a successful run.
+
+        Call this only after EVERY import step has succeeded. It used to fire at
+        the end of import_data(), before the work-in-progress load had run, so a
+        run whose second step crashed was still reported as a success.
+        """
+        callback_url = os.getenv('PB_CALLBACK_URL')
+        if callback_url:
+            urllib.request.urlopen(urllib.request.Request(callback_url))
+            self.__logger.info("Reported success to the callback URL.")
+
     def _fetch_all_pages(self, base_url, file_name, order_by, page_size=10000):
         """Fetch every record from a DreamFactory endpoint, paginating with
         limit/offset. The API caps a single response at ~10k rows and reports
@@ -432,11 +458,6 @@ class ProgressBibleImport(SILAPIImporter):
 
             self.__logger.info(f"Inserted {num_inserts} rows and updated {num_updates} rows successfully into '{database}.{table}'!")
 
-            # Callback to report success
-            if os.getenv('PB_CALLBACK_URL'):
-                req_callback = urllib.request.Request(os.getenv('PB_CALLBACK_URL'))
-                urllib.request.urlopen(req_callback)
-
             return True
 
         except Exception as ex:
@@ -446,6 +467,16 @@ class ProgressBibleImport(SILAPIImporter):
 
 if __name__ == '__main__':
     obj_pb_importer = ProgressBibleImport()
+
+    # Stop before doing anything if the environment is incomplete, and say
+    # exactly which settings are missing.
+    missing = obj_pb_importer.missing_settings()
+    if missing:
+        logging.getLogger().error(
+            f"Missing required settings: {', '.join(missing)}. Nothing was imported. "
+            f"Set them in the environment (or .env) and run again; see readme.md.")
+        sys.exit(1)
+
     # Order matters: refresh the language metadata first, because the
     # work-in-progress load joins/derives (ETEN, OBT) against pb_language_data
     # and must see the fresh values. Crucially, only run the destructive WIP
@@ -454,6 +485,14 @@ if __name__ == '__main__':
     # using stale or partially-refreshed language metadata.
     if obj_pb_importer.import_data():
         obj_pb_importer.import_work_in_progress(dry_run=False)
+        # Both steps are done (the line above raises on failure), so only now
+        # is it true that the run succeeded.
+        try:
+            obj_pb_importer.report_success()
+        except Exception as ex:
+            logging.getLogger().error(
+                f"Both imports succeeded, but the success callback failed: {ex}")
+            sys.exit(1)
     else:
         logging.getLogger().error(
             "pb_language_data import failed; skipping the pb_all_translation_projects "
