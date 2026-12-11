@@ -9,10 +9,14 @@ Use the following settings, replace `<placeholders>` with actual values
 # App settings
 STAGE=prod
 
-# Progress Bible
-PB_BASE_URL=<url>
+# Progress Bible (progress_bible.py stops at startup if a required one is missing)
 PB_KEY=<key>
-PB_SECRET=<secret>
+# All Access feed (AllAccess.json) -> pb_language_data
+PB_AAG_URL=<url>
+# Work-In-Progress feed (workinprogress.json) -> pb_all_translation_projects
+PB_ALL_WORK_URL=<url>
+# Optional: called once, after BOTH imports above have succeeded
+PB_CALLBACK_URL=<url>
 
 # Joshua Project
 JP_BASE_URL=<url>
